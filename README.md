@@ -47,7 +47,7 @@ optional arguments:
   --alt_base STR        Alternate base for the variant entry, [default = ]
   --sort_by_variant     Sort the reads based on the variant base
   --bam_types STR       input list of BAM types (dna, rna, auto) separated by comma. Same length as BAM files or single value applied to all, [default = auto]
-  --read_color_by STR   How to color reads: auto (strand for DNA, pair for RNA), strand, pair, none, [default = auto]
+  --read_color_by STR   How to color reads: auto (IGV-like: DNA by read strand, RNA by first-of-pair strand), strand, pair, none, [default = auto]
   --read_color_scheme STR
                         Color scheme for reads: igv (pink/blue for strand, green/purple for pair) or grey (monochrome shades), [default = igv]
 ```
@@ -95,6 +95,9 @@ smvplot \
   --vcf giab_benchmark_variants.vcf # --bed giab_benchmark_variants.vcf
 ```
 ### Changelog
+
+**0.3.1**
+- Change: `--read_color_by auto` is now IGV-like and uses the same Pink (`#e69696` forward) / Blue (`#9696e6` reverse) codes for DNA and RNA. DNA reads are colored by each read's own strand; RNA reads are colored by **first-of-pair strand** (both mates of a fragment share one color, reflecting transcript direction). Pair coloring remains available via `--read_color_by pair`.
 
 **0.3.0**
 - Feature: Added `--bam_types` (`dna`, `rna`, `auto`) with automatic RNA detection fallback based on spliced CIGARs (`N`), splice tags, and aligner headers.

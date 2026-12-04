@@ -99,7 +99,7 @@ def get_args():
 			default='auto', required=False, help='input list of BAM types (dna, rna, auto) separated by comma. Same length as BAM files or single value applied to all, [default = %(default)s]')
 	argument_parser.add_argument('--read_color_by', metavar='STR', type=str,
 			default='auto', choices=['auto', 'strand', 'pair', 'none'], required=False,
-			help='How to color reads: auto (strand for DNA, pair for RNA), strand, pair, none, [default = %(default)s]')
+			help='How to color reads: auto (IGV-like: DNA by read strand, RNA by first-of-pair strand), strand, pair, none, [default = %(default)s]')
 	argument_parser.add_argument('--read_color_scheme', metavar='STR', type=str,
 			default='igv', choices=['igv', 'grey'], required=False,
 			help='Color scheme for reads: igv (pink/blue for strand, green/purple for pair) or grey (monochrome shades), [default = %(default)s]')
@@ -559,7 +559,11 @@ def plot_cigars(cigars, sequences, reverses, flags, bam_type, ax, reference_func
 	# Determine coloring mode
 	color_by = parsed_arguments.read_color_by
 	if color_by == 'auto':
-		mode = 'pair' if bam_type == 'rna' else 'strand'
+		# IGV-like default (both share the same pink/blue codes):
+		#   DNA -> each read's own strand
+		#   RNA -> first-of-pair strand, so both mates of a fragment share
+		#          one color reflecting the transcript direction.
+		mode = 'fop_strand' if bam_type == 'rna' else 'strand'
 	else:
 		mode = color_by
 
@@ -604,6 +608,11 @@ def plot_cigars(cigars, sequences, reverses, flags, bam_type, ax, reference_func
 		else:
 			if mode == 'strand':
 				read_color = col_dna_rev if reverse else col_dna_fwd
+			elif mode == 'fop_strand':
+				# First-of-pair strand: for R2 use the mate (= first-of-pair)
+				# reverse flag (0x20); otherwise use this read's own strand.
+				fop_reverse = bool(flag & 0x20) if (flag & 0x80) else reverse
+				read_color = col_dna_rev if fop_reverse else col_dna_fwd
 			elif mode == 'pair':
 				if flag & 0x40:  # First in pair (R1)
 					read_color = col_rna_r1
