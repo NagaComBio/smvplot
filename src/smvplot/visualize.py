@@ -1053,12 +1053,14 @@ def main():
 				plot_title = "%s:%s" % ( region_chrom, region_center )
 				plot_title += " %s>%s" % (region_ref, region_alt)
 
-				# For variants with multiple SNVs (MNVs), keep the full base sequence for sorting
-				pass
+				# ALT may list several alleles at multi-allelic sites (e.g. "A,C");
+				# smvplot plots a single variant, so use the first allele.
+				region_alt_first = region_alt.split(',')[0]
 
-				if parsed_arguments.ref_base and parsed_arguments.alt_base:
-					parsed_arguments.ref_base = region_ref
-					parsed_arguments.alt_base = region_alt
+				# Always take REF/ALT from the VCF row. The CLI --ref_base/--alt_base
+				# only apply to single-region mode; in VCF mode each row defines its own.
+				parsed_arguments.ref_base = region_ref
+				parsed_arguments.alt_base = region_alt_first
 
 				if "VEP_Most_Severe_Consequence" in vcf_columns and line.split('\t')[ vcf_columns["VEP_Most_Severe_Consequence"] ] != '.':
 					plot_title += " %s" % line.split('\t')[ vcf_columns["VEP_Most_Severe_Consequence"] ].replace("_", " ").rstrip('\n')            # .rstrip('\n') added to avoid new line in title
