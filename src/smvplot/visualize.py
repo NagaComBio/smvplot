@@ -527,13 +527,24 @@ def sort_reads_by_variant(cigars, sequences, region_center, ref_base, alt_base, 
 	  * SNV: reads carrying the called ``alt_base`` first, then the remaining
 	    non-reference bases grouped together by base identity (so all C's cluster,
 	    all A's cluster, ...), then reference reads, then reads not covering the site.
-	  * Indel: reads carrying an indel first, grouped by type (insertion/deletion)
-	    and then by indel length (so each distinct indel length clusters together),
-	    then reference reads spanning the site, then reads not covering it.
+	  * Indel: reads carrying the called indel (matching type and length) first,
+	    then the remaining indels grouped by type (insertion/deletion) and then by
+	    indel length (so each distinct indel length clusters together), then
+	    reference reads spanning the site, then reads not covering it.
 	  * MNV: reads whose substring matches ``alt_base`` first, then the rest.
 	"""
 	is_indel = len(ref_base) != len(alt_base)
 	is_mnv = (not is_indel) and len(alt_base) > 1
+
+	# Describe the called indel so reads carrying it can be prioritised first,
+	# mirroring how the SNV branch puts ``alt_base`` reads at the top.
+	called_indel_type = None
+	called_indel_len = 0
+	if is_indel:
+		if len(alt_base) > len(ref_base):
+			called_indel_type, called_indel_len = 'I', len(alt_base) - len(ref_base)
+		else:
+			called_indel_type, called_indel_len = 'D', len(ref_base) - len(alt_base)
 
 	try:
 		ref_at_center = reference_function[region_center]
@@ -583,12 +594,16 @@ def sort_reads_by_variant(cigars, sequences, region_center, ref_base, alt_base, 
 
 		if is_indel:
 			if indel_type is not None:
+				# The called indel (matching type and length) sorts first, then the
+				# remaining indels grouped by type (insertions, then deletions) and length.
+				is_called = (indel_type == called_indel_type and indel_len == called_indel_len)
+				match_rank = 0 if is_called else 1
 				type_rank = 0 if indel_type == 'I' else 1
-				key = (0, type_rank, indel_len, i)
+				key = (0, match_rank, type_rank, indel_len, i)
 			elif covers:
-				key = (1, 0, 0, i)   # reference reads spanning the site
+				key = (1, 0, 0, 0, i)   # reference reads spanning the site
 			else:
-				key = (2, 0, 0, i)   # reads not covering the site
+				key = (2, 0, 0, 0, i)   # reads not covering the site
 		elif is_mnv:
 			is_alt = (rel_center is not None
 					  and rel_center + len(alt_base) <= len(sequence)

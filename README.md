@@ -96,6 +96,9 @@ smvplot \
 ```
 ### Changelog
 
+**0.4.1**
+- Change: `--sort_by_variant` now prioritises the called indel. Reads carrying the indel of interest (matching type and length derived from `--ref_base`/`--alt_base`) are placed first, then the remaining indels grouped by type (insertions, then deletions) and length, then reference reads, then reads not covering the site. This harmonizes indel sorting with the SNV/MNV behaviour, where the called `--alt_base` already sorts first.
+
 **0.4.0**
 - Feature: IGV-like "sort by base" for `--sort_by_variant`. For SNVs, all non-reference bases now cluster together grouped by base identity (called alt first, then each other base in its own block, then reference reads), making it easier to compare the amount of different non-reference bases.
 - Feature: Indel reads are now sorted by type and indel length, so each distinct indel length clusters together (harmonized with IGV).
