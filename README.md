@@ -98,6 +98,10 @@ smvplot \
 ```
 ### Changelog
 
+**0.5.1**
+- Bug fix: VCF input now correctly picks up each variant's REF/ALT. Previously the per-row REF/ALT were only applied when `--ref_base`/`--alt_base` were already set on the command line (whose default is empty), so in the normal VCF workflow `ref_base`/`alt_base` stayed empty — silently disabling variant-aware read sorting (`--sort_by_variant`), the indel/MNV handling, and the recomputed VAF for the whole VCF path. REF/ALT are now always taken from the VCF row.
+- Bug fix: Multi-allelic ALT fields (e.g. `A,C`) are now split and the first allele is used for sorting and VAF; the plot title still shows the full ALT.
+
 **0.5.0**
 - Feature: Added `--shade_variant_by_baseq`. When set, each mismatch (variant) base is shaded by its base quality — higher-quality bases are drawn darker/more opaque, lower-quality bases fainter — making low-confidence variant calls visually distinct. Only the variant base is shaded; reads keep their existing coloring. Deletions carry no base quality and are unaffected. Off by default, so existing plots are unchanged.
 
