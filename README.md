@@ -96,6 +96,12 @@ smvplot \
 ```
 ### Changelog
 
+**0.4.0**
+- Feature: IGV-like "sort by base" for `--sort_by_variant`. For SNVs, all non-reference bases now cluster together grouped by base identity (called alt first, then each other base in its own block, then reference reads), making it easier to compare the amount of different non-reference bases.
+- Feature: Indel reads are now sorted by type and indel length, so each distinct indel length clusters together (harmonized with IGV).
+- Feature: Overlapping annotation segments are now stacked onto separate levels (IGV "expanded" view) instead of being overpainted in a single row. Each segment keeps its own box and 4th-column label; segments are not merged or grouped. The annotation track height scales with the number of stacked levels.
+- Refactor: Extracted the read ordering into a testable `sort_reads_by_variant` function and the annotation stacking into `pack_annotation_levels`; added unit tests for base grouping, indel-length sorting, annotation packing, and the empty-reads case. Sorting (and the new annotation stacking) applies to RNA tracks identically.
+
 **0.3.1**
 - Change: `--read_color_by auto` is now IGV-like and uses the same Pink (`#e69696` forward) / Blue (`#9696e6` reverse) codes for DNA and RNA. DNA reads are colored by each read's own strand; RNA reads are colored by **first-of-pair strand** (both mates of a fragment share one color, reflecting transcript direction). Pair coloring remains available via `--read_color_by pair`.
 
