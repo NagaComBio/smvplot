@@ -12,7 +12,7 @@ Install the package via pip
 ```
 $ smvplot --help
 usage: visualize.py [-h] --bam_paths STR --bam_names STR --ref FILE [--exclude_flag INT] [--map_quality INT] [--base_quality INT] [--max_depth_plot INT] [--vaf] [--for_gSmVs] [--vcf FILE] [--bed FILE] [--annotations FILE] [--annotation_names STR] [--prefix PREFIX] [--window N] [--samtoolsbin N] [--tabixbin N] [--plot_dir DIR] [--out_format STR] [--out_filename STR] [--ref_base STR] [--alt_base STR]
-                    [--sort_by_variant] [--bam_types STR] [--read_color_by STR] [--read_color_scheme STR]
+                    [--sort_by_variant] [--bam_types STR] [--read_color_by STR] [--read_color_scheme STR] [--shade_variant_by_baseq]
                     [region]
 
 This script generates a png file for each entry in a vcf file, a bed file or a manually specified region.
@@ -50,6 +50,8 @@ optional arguments:
   --read_color_by STR   How to color reads: auto (IGV-like: DNA by read strand, RNA by first-of-pair strand), strand, pair, none, [default = auto]
   --read_color_scheme STR
                         Color scheme for reads: igv (pink/blue for strand, green/purple for pair) or grey (monochrome shades), [default = igv]
+  --shade_variant_by_baseq
+                        Shade each mismatch (variant) base by its base quality: higher quality is drawn darker/more opaque, lower quality fainter. Deletions carry no base quality and are unaffected.
 ```
 
 ### Example plots
@@ -95,6 +97,9 @@ smvplot \
   --vcf giab_benchmark_variants.vcf # --bed giab_benchmark_variants.vcf
 ```
 ### Changelog
+
+**0.5.0**
+- Feature: Added `--shade_variant_by_baseq`. When set, each mismatch (variant) base is shaded by its base quality — higher-quality bases are drawn darker/more opaque, lower-quality bases fainter — making low-confidence variant calls visually distinct. Only the variant base is shaded; reads keep their existing coloring. Deletions carry no base quality and are unaffected. Off by default, so existing plots are unchanged.
 
 **0.4.1**
 - Change: `--sort_by_variant` now prioritises the called indel. Reads carrying the indel of interest (matching type and length derived from `--ref_base`/`--alt_base`) are placed first, then the remaining indels grouped by type (insertions, then deletions) and length, then reference reads, then reads not covering the site. This harmonizes indel sorting with the SNV/MNV behaviour, where the called `--alt_base` already sorts first.
