@@ -297,6 +297,39 @@ def get_annotations(region):
 	return annotations
 
 
+def pack_annotation_levels(anns):
+	"""Assign each annotation segment to a stacking level (IGV "expanded" view).
+
+	Overlapping segments are placed on different levels so none are hidden.
+	Segments are neither merged nor grouped; each keeps its own box and label.
+	The 4th-column text is used as-is by the caller.
+
+	Args:
+		anns (list): segments as [label, start, end].
+
+	Returns:
+		list: one level (0-based, int) per segment, in the same order as ``anns``.
+	"""
+	rows_end = []
+	levels = [0] * len(anns)
+	# Place segments left-to-right so earlier ones fill the lower levels first.
+	for k in sorted(range(len(anns)), key=lambda j: (anns[j][1], anns[j][2])):
+		start, end = anns[k][1], anns[k][2]
+		placed = False
+		for r in range(len(rows_end)):
+			# A segment fits on a level if it starts strictly after that level's
+			# last occupied position (adjacent segments do not count as overlap).
+			if start > rows_end[r]:
+				levels[k] = r
+				rows_end[r] = end
+				placed = True
+				break
+		if not placed:
+			levels[k] = len(rows_end)
+			rows_end.append(end)
+	return levels
+
+
 
 def parse_cigar( cigar, pos, r_left, r_right):
 
@@ -485,6 +518,102 @@ def detect_bam_type(bam_path, samtoolsbin="samtools", samtools_reads=None):
 	return 'dna'
 
 
+def sort_reads_by_variant(cigars, sequences, region_center, ref_base, alt_base, reference_function):
+	"""Order reads by their call at ``region_center`` in an IGV-like "sort by base" fashion.
+
+	Returns a list of the original read indices in plotting order.
+
+	Grouping rules:
+	  * SNV: reads carrying the called ``alt_base`` first, then the remaining
+	    non-reference bases grouped together by base identity (so all C's cluster,
+	    all A's cluster, ...), then reference reads, then reads not covering the site.
+	  * Indel: reads carrying an indel first, grouped by type (insertion/deletion)
+	    and then by indel length (so each distinct indel length clusters together),
+	    then reference reads spanning the site, then reads not covering it.
+	  * MNV: reads whose substring matches ``alt_base`` first, then the rest.
+	"""
+	is_indel = len(ref_base) != len(alt_base)
+	is_mnv = (not is_indel) and len(alt_base) > 1
+
+	try:
+		ref_at_center = reference_function[region_center]
+	except Exception:
+		ref_at_center = None
+
+	def call_at_center(read_cigar, sequence):
+		"""Describe what a read shows at the center: (covers, base, rel_center, indel_type, indel_len)."""
+		covers = False
+		base = None
+		rel_center = None
+		for (c_type, abs_pos, rel_pos) in read_cigar:
+			if abs_pos == region_center and c_type == 'M':
+				covers = True
+				base = sequence[rel_pos]
+				rel_center = rel_pos
+			elif abs_pos == region_center and c_type == 'D':
+				covers = True
+				base = 'D'
+
+		indel_type = None
+		indel_len = 0
+		if is_indel:
+			# Indel events are anchored at center+1 (matches the existing convention).
+			ins_len = sum(1 for (t, a, r) in read_cigar
+						  if a == region_center + 1 and t in ('I', 'i'))
+			del_positions = sorted(a for (t, a, r) in read_cigar
+								   if t == 'D' and a >= region_center + 1)
+			del_len = 0
+			expected = region_center + 1
+			for a in del_positions:
+				if a == expected:
+					del_len += 1
+					expected += 1
+				else:
+					break
+			if ins_len > 0:
+				covers, indel_type, indel_len = True, 'I', ins_len
+			elif del_len > 0:
+				covers, indel_type, indel_len = True, 'D', del_len
+
+		return covers, base, rel_center, indel_type, indel_len
+
+	keys = []
+	for i, (read_cigar, sequence) in enumerate(zip(cigars, sequences)):
+		covers, base, rel_center, indel_type, indel_len = call_at_center(read_cigar, sequence)
+
+		if is_indel:
+			if indel_type is not None:
+				type_rank = 0 if indel_type == 'I' else 1
+				key = (0, type_rank, indel_len, i)
+			elif covers:
+				key = (1, 0, 0, i)   # reference reads spanning the site
+			else:
+				key = (2, 0, 0, i)   # reads not covering the site
+		elif is_mnv:
+			is_alt = (rel_center is not None
+					  and rel_center + len(alt_base) <= len(sequence)
+					  and sequence[rel_center:rel_center + len(alt_base)] == alt_base)
+			if is_alt:
+				key = (0, '', i)
+			elif covers:
+				key = (1, '', i)
+			else:
+				key = (2, '', i)
+		else:  # SNV (and the bare --sort_by_variant case with no ref/alt given)
+			if not covers or base is None:
+				key = (3, '', i)                 # reads not covering the site
+			elif base == alt_base:
+				key = (0, '', i)                 # the called variant
+			elif ref_at_center is not None and base != ref_at_center:
+				key = (1, base, i)               # other non-reference bases, grouped by base
+			else:
+				key = (2, '', i)                 # reference reads
+
+		keys.append(key)
+
+	return [k[-1] for k in sorted(keys)]
+
+
 def plot_cigars(cigars, sequences, reverses, flags, bam_type, ax, reference_function, region_center, region_chrom, read_names, read_names_vaf):
 	patches = []
 	patch_colors = []
@@ -504,47 +633,11 @@ def plot_cigars(cigars, sequences, reverses, flags, bam_type, ax, reference_func
 				break
 
 	if parsed_arguments.sort_by_variant:
-		cigar_with_variants = []
-		cigar_without_variants = []
-		seq_order_with_variants = []
-		seq_order_without_variants = []
-
-		for i, (read_cigar, sequence, rname) in enumerate(zip(cigars, sequences, read_names)):
-			has_variant = False
-			for position_cigar in read_cigar:
-				c_type, abs_pos, rel_pos = position_cigar
-				if abs_pos == region_center:
-					if c_type == 'M':
-						# Handling SNV and MNV
-						if len(parsed_arguments.alt_base) == 1:
-							if sequence[rel_pos] != reference_function[abs_pos] and sequence[rel_pos] == parsed_arguments.alt_base:
-								cigar_with_variants.append(read_cigar)
-								seq_order_with_variants.append(i)
-								has_variant = True
-								break
-						elif len(parsed_arguments.alt_base) > 1 and len(parsed_arguments.ref_base) == len(parsed_arguments.alt_base):
-							# Construct the read substring corresponding to the MNV
-							mnv_len = len(parsed_arguments.alt_base)
-							if rel_pos + mnv_len <= len(sequence):
-								read_substring = sequence[rel_pos : rel_pos + mnv_len]
-								if read_substring == parsed_arguments.alt_base:
-									cigar_with_variants.append(read_cigar)
-									seq_order_with_variants.append(i)
-									has_variant = True
-									break
-				elif abs_pos == (region_center + 1) and (len(parsed_arguments.alt_base) != len(parsed_arguments.ref_base)):
-					if c_type == 'I' or c_type == 'D':
-						cigar_with_variants.append(read_cigar)
-						seq_order_with_variants.append(i)
-						has_variant = True
-						break
-			if not has_variant:
-				cigar_without_variants.append(read_cigar)
-				seq_order_without_variants.append(i)
-
+		order = sort_reads_by_variant(cigars, sequences, region_center,
+									  parsed_arguments.ref_base, parsed_arguments.alt_base,
+									  reference_function)
 		# Sort all read attributes consistently
-		order = seq_order_with_variants + seq_order_without_variants
-		cigars_sorted = cigar_with_variants + cigar_without_variants
+		cigars_sorted = [cigars[i] for i in order]
 		sequences_sorted = [sequences[i] for i in order]
 		read_names_sorted = [read_names[i] for i in order]
 		reverses_sorted = [reverses[i] for i in order]
@@ -665,6 +758,9 @@ def plot_cigars(cigars, sequences, reverses, flags, bam_type, ax, reference_func
 def plot_region(region_chrom, region_center, region_left, region_right, plot_title, VAFs=[]):
 	region_string = "%s:%i-%i" % (region_chrom, region_left, region_right)
 	annotations = get_annotations(region_string)
+	# Stack overlapping annotation segments onto separate levels (IGV "expanded").
+	annotation_packings = [pack_annotation_levels(anns) for anns in annotations]
+	annotation_levels = [(max(levels) + 1 if levels else 1) for levels in annotation_packings]
 	basepair_colors = {'A': "#009600", 'C': "#3030fe", 'G': "#d17105", 'T': "#ff0000", 'N': "#00ffff"}
 
 	bam_paths = parsed_arguments.bam_paths.split(",")
@@ -674,7 +770,7 @@ def plot_region(region_chrom, region_center, region_left, region_right, plot_tit
 	annotation_idx = []
 
 	if len(bam_paths) == 3:
-		fig = plot.figure(figsize=(19.2, 16.2 + len(annotations)))
+		fig = plot.figure(figsize=(19.2, 16.2 + sum(annotation_levels)))
 		rows = 10
 		cols = 3
 		h_ratios = [1, 5, 15, 2, 5, 15, 2, 5, 15]
@@ -685,7 +781,7 @@ def plot_region(region_chrom, region_center, region_left, region_right, plot_tit
 				ax_indices += [ann_index + i * 2]
 				annotation_idx.append(ann_index + i * 2)
 	elif len(bam_paths) == 2:
-		fig = plot.figure(figsize=(19.2, 10.8 + len(annotations)))
+		fig = plot.figure(figsize=(19.2, 10.8 + sum(annotation_levels)))
 		rows = 7
 		cols = 3
 		h_ratios = [1, 5, 15, 2, 5, 15]
@@ -696,7 +792,7 @@ def plot_region(region_chrom, region_center, region_left, region_right, plot_tit
 				ax_indices += [ann_index + i * 2]
 				annotation_idx.append(ann_index + i * 2)
 	else:
-		fig = plot.figure(figsize=(19.2, 5.4 + len(annotations)))
+		fig = plot.figure(figsize=(19.2, 5.4 + sum(annotation_levels)))
 		rows = 4
 		cols = 3
 		h_ratios = [1, 5, 15]
@@ -709,7 +805,10 @@ def plot_region(region_chrom, region_center, region_left, region_right, plot_tit
 
 	if annotations:
 		rows += 2 * len(annotations)
-		h_ratios += [2, 1] * len(annotations)
+		# The track row height scales with its number of stacked levels so
+		# expanded (overlapping) annotations stay readable.
+		for lv in annotation_levels:
+			h_ratios += [2, lv]
 
 	h_ratios += [1]
 
@@ -834,15 +933,19 @@ def plot_region(region_chrom, region_center, region_left, region_right, plot_tit
 			ax[ax_index].set_yticks([])
 			ax[ax_index].axis('off')
 
-			for ann in anns:
-				ann[1] = max(ann[1], region_left)
-				ann[2] = min(ann[2], region_right)
+			levels = annotation_packings[i]
+			n_levels = (max(levels) + 1) if levels else 1
 
-				ax[ax_index].barh(0, ann[2] - ann[1] + 1, height=1, left=ann[1] - 0.5, color="#c8c8c8", edgecolor="black", linewidth=0.5)
-				ax[ax_index].text(float(ann[1] + ann[2]) / 2.0, 0.1, ann[0], ha='center', va='center')
+			# Draw each segment on its own stacking level (level 0 on top).
+			for ann, level in zip(anns, levels):
+				seg_left = max(ann[1], region_left)
+				seg_right = min(ann[2], region_right)
+				y = -level
 
-			# Add a horizontal line to separate annotations
-			#ax[ax_index].axhline(y = -1, color='black', linewidth=0.5)
+				ax[ax_index].barh(y, seg_right - seg_left + 1, height=0.9, left=seg_left - 0.5, color="#c8c8c8", edgecolor="black", linewidth=0.5)
+				ax[ax_index].text(float(seg_left + seg_right) / 2.0, y, ann[0], ha='center', va='center')
+
+			ax[ax_index].set_ylim(-(n_levels - 1) - 0.6, 0.6)
 
 
 def main():
