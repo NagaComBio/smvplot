@@ -103,6 +103,8 @@ def get_args():
 	argument_parser.add_argument('--read_color_scheme', metavar='STR', type=str,
 			default='igv', choices=['igv', 'grey'], required=False,
 			help='Color scheme for reads: igv (pink/blue for strand, green/purple for pair) or grey (monochrome shades), [default = %(default)s]')
+	argument_parser.add_argument('--shade_variant_by_baseq', action='store_true',
+			help='Shade each mismatch (variant) base by its base quality: higher quality is drawn darker/more opaque, lower quality fainter. Deletions carry no base quality and are unaffected.')
 
 
 
@@ -527,13 +529,24 @@ def sort_reads_by_variant(cigars, sequences, region_center, ref_base, alt_base, 
 	  * SNV: reads carrying the called ``alt_base`` first, then the remaining
 	    non-reference bases grouped together by base identity (so all C's cluster,
 	    all A's cluster, ...), then reference reads, then reads not covering the site.
-	  * Indel: reads carrying an indel first, grouped by type (insertion/deletion)
-	    and then by indel length (so each distinct indel length clusters together),
-	    then reference reads spanning the site, then reads not covering it.
+	  * Indel: reads carrying the called indel (matching type and length) first,
+	    then the remaining indels grouped by type (insertion/deletion) and then by
+	    indel length (so each distinct indel length clusters together), then
+	    reference reads spanning the site, then reads not covering it.
 	  * MNV: reads whose substring matches ``alt_base`` first, then the rest.
 	"""
 	is_indel = len(ref_base) != len(alt_base)
 	is_mnv = (not is_indel) and len(alt_base) > 1
+
+	# Describe the called indel so reads carrying it can be prioritised first,
+	# mirroring how the SNV branch puts ``alt_base`` reads at the top.
+	called_indel_type = None
+	called_indel_len = 0
+	if is_indel:
+		if len(alt_base) > len(ref_base):
+			called_indel_type, called_indel_len = 'I', len(alt_base) - len(ref_base)
+		else:
+			called_indel_type, called_indel_len = 'D', len(ref_base) - len(alt_base)
 
 	try:
 		ref_at_center = reference_function[region_center]
@@ -583,12 +596,16 @@ def sort_reads_by_variant(cigars, sequences, region_center, ref_base, alt_base, 
 
 		if is_indel:
 			if indel_type is not None:
+				# The called indel (matching type and length) sorts first, then the
+				# remaining indels grouped by type (insertions, then deletions) and length.
+				is_called = (indel_type == called_indel_type and indel_len == called_indel_len)
+				match_rank = 0 if is_called else 1
 				type_rank = 0 if indel_type == 'I' else 1
-				key = (0, type_rank, indel_len, i)
+				key = (0, match_rank, type_rank, indel_len, i)
 			elif covers:
-				key = (1, 0, 0, i)   # reference reads spanning the site
+				key = (1, 0, 0, 0, i)   # reference reads spanning the site
 			else:
-				key = (2, 0, 0, i)   # reads not covering the site
+				key = (2, 0, 0, 0, i)   # reads not covering the site
 		elif is_mnv:
 			is_alt = (rel_center is not None
 					  and rel_center + len(alt_base) <= len(sequence)
@@ -614,7 +631,7 @@ def sort_reads_by_variant(cigars, sequences, region_center, ref_base, alt_base, 
 	return [k[-1] for k in sorted(keys)]
 
 
-def plot_cigars(cigars, sequences, reverses, flags, bam_type, ax, reference_function, region_center, region_chrom, read_names, read_names_vaf):
+def plot_cigars(cigars, sequences, base_quals, reverses, flags, bam_type, ax, reference_function, region_center, region_chrom, read_names, read_names_vaf):
 	patches = []
 	patch_colors = []
 
@@ -639,12 +656,14 @@ def plot_cigars(cigars, sequences, reverses, flags, bam_type, ax, reference_func
 		# Sort all read attributes consistently
 		cigars_sorted = [cigars[i] for i in order]
 		sequences_sorted = [sequences[i] for i in order]
+		base_quals_sorted = [base_quals[i] for i in order]
 		read_names_sorted = [read_names[i] for i in order]
 		reverses_sorted = [reverses[i] for i in order]
 		flags_sorted = [flags[i] for i in order]
 	else:
 		cigars_sorted = cigars
 		sequences_sorted = sequences
+		base_quals_sorted = base_quals
 		read_names_sorted = read_names
 		reverses_sorted = reverses
 		flags_sorted = flags
@@ -684,7 +703,22 @@ def plot_cigars(cigars, sequences, reverses, flags, bam_type, ax, reference_func
 		col_none     = "#c8c8c8"
 		col_filtered = "#f0f0f0"
 
-	for cigar, sequence, reverse, flag, rname in zip(cigars_sorted, sequences_sorted, reverses_sorted, flags_sorted, read_names_sorted):
+	def mismatch_alpha(base_qual, rel_pos, default):
+		"""Map a base's Phred quality to a draw alpha (higher quality -> more opaque/darker).
+
+		Returns ``default`` when quality shading is off or the quality is unavailable.
+		"""
+		if not parsed_arguments.shade_variant_by_baseq:
+			return default
+		if base_qual is None or base_qual == '*' or rel_pos >= len(base_qual):
+			return default
+		phred = ord(base_qual[rel_pos]) - 33
+		MAX_BASEQ = 40.0   # Illumina base qualities effectively cap here
+		MIN_ALPHA = 0.15   # keep very-low-quality bases faintly visible
+		q = max(0.0, min(float(phred), MAX_BASEQ))
+		return MIN_ALPHA + (1.0 - MIN_ALPHA) * (q / MAX_BASEQ)
+
+	for cigar, sequence, base_qual, reverse, flag, rname in zip(cigars_sorted, sequences_sorted, base_quals_sorted, reverses_sorted, flags_sorted, read_names_sorted):
 
 		for j in range(len(cigars)):
 			if right_limits[j] <= cigar[0][1]:
@@ -723,7 +757,7 @@ def plot_cigars(cigars, sequences, reverses, flags, bam_type, ax, reference_func
 			if c_type == 'D':
 				ax.barh( -line, 1, height=1, left=abs_pos-0.5, color="#505050", linewidth=0 )
 			elif c_type == 'M' and sequence[rel_pos] != reference_function[abs_pos]:
-				ax.barh( -line, 1, height=1, left=abs_pos-0.5, color=basepair_colors[sequence[rel_pos]], linewidth=0, alpha=0.5 )
+				ax.barh( -line, 1, height=1, left=abs_pos-0.5, color=basepair_colors[sequence[rel_pos]], linewidth=0, alpha=mismatch_alpha(base_qual, rel_pos, 0.5) )
 			elif c_type == 'S' and sequence[rel_pos] != reference_function[abs_pos]:
 				ax.barh( -line, 1, height=1, left=abs_pos-0.5, color=basepair_colors[sequence[rel_pos]], linewidth=0, alpha=0.1 )
 			elif c_type == 'N':
@@ -882,6 +916,7 @@ def plot_region(region_chrom, region_center, region_left, region_right, plot_tit
 						idx)
 		plot_cigars([parse_cigar(read[5], int(read[3]), region_left, region_right) for read in samtools_read_plot if read[5] != "*"],
 					[read[9] for read in samtools_read_plot if read[5] != "*"],
+					[read[10] for read in samtools_read_plot if read[5] != "*"],
 					[bool(int(read[1]) & 0x10) for read in samtools_read_plot if read[5] != "*"],
 					[int(read[1]) for read in samtools_read_plot if read[5] != "*"],
 					cur_bam_type,
